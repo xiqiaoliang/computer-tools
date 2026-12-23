@@ -173,6 +173,8 @@
   let reqSeq = 0; // bumped on every translate request; stale responses are ignored
   let debounceTimer = null;
   let lastResult = null; // { text, detectedLang, targetLang, engine, truncated }
+  let lastSourceText = ''; // input text that produced lastResult
+  let lastRecorded = true; // whether lastResult is already in the history
   let pendingTarget = null; // target used by the latest request (for retry / swap)
   let recording = null; // { which: "translate" | "widget", label: string }
   let draft = null; // settings draft
@@ -348,27 +350,36 @@
 
   // -------------------------------------------------------------- translation
 
-  async function runTranslate(text, target, seq) {
+  // `record` tells the backend whether this translation should be written to the
+  // history file. Typing previews pass false; explicit actions (Enter, Alt+T,
+  // swap, retry) pass true. A preview becomes recorded when the user copies it.
+  async function runTranslate(text, target, seq, record) {
     try {
-      const res = await invoke('translate_text', { text, target });
+      const res = await invoke('translate_text', { text, target, record });
       if (seq !== reqSeq) return;
       renderSuccess(res);
+      lastSourceText = text;
+      lastRecorded = !!record;
       setLangBar(res);
       fit();
     } catch (err) {
       if (seq !== reqSeq) return;
       lastResult = null;
+      lastSourceText = '';
+      lastRecorded = true;
       renderError(String(err));
       fit();
     }
   }
 
-  function triggerTranslate({ target = null } = {}) {
+  function triggerTranslate({ target = null, record = true } = {}) {
     clearTimeout(debounceTimer);
     const text = els.input.value;
     if (!text.trim()) {
       reqSeq++;
       lastResult = null;
+      lastSourceText = '';
+      lastRecorded = true;
       setResultIdle();
       setLangBar(null);
       fit();
@@ -379,7 +390,7 @@
     setResultLoading();
     setLangBar(null, target);
     fit();
-    runTranslate(text, target, seq);
+    runTranslate(text, target, seq, record);
   }
 
   // ------------------------------------------------------------ main handlers
@@ -391,13 +402,16 @@
     if (!els.input.value.trim()) {
       reqSeq++;
       lastResult = null;
+      lastSourceText = '';
+      lastRecorded = true;
       setResultIdle();
       setLangBar(null);
       fit();
       return;
     }
     fit();
-    debounceTimer = setTimeout(() => triggerTranslate(), 600);
+    // Live preview while typing: translated, but not written to the history.
+    debounceTimer = setTimeout(() => triggerTranslate({ record: false }), 600);
   }
 
   function onSwap() {
@@ -421,16 +435,38 @@
 
   async function onCopy() {
     if (!lastResult || !lastResult.text) return;
+    const result = lastResult;
+    const sourceText = lastSourceText;
+    const needsRecord = !lastRecorded;
+
     try {
-      await invoke('copy_text', { text: lastResult.text });
-      els.copyBtn.textContent = '已复制';
-      els.copyBtn.classList.add('copied');
-      setTimeout(() => {
-        els.copyBtn.textContent = '复制';
-        els.copyBtn.classList.remove('copied');
-      }, 1400);
+      await invoke('copy_text', { text: result.text });
     } catch (err) {
       showToast('复制失败');
+      return;
+    }
+    els.copyBtn.textContent = '已复制';
+    els.copyBtn.classList.add('copied');
+    setTimeout(() => {
+      els.copyBtn.textContent = '复制';
+      els.copyBtn.classList.remove('copied');
+    }, 1400);
+
+    // Copying a live preview means the user accepted it: save that exact result
+    // to the history now, without translating again.
+    if (needsRecord) {
+      try {
+        await invoke('save_history_entry', {
+          text: sourceText,
+          translated: result.text,
+          detected: result.detectedLang,
+          target: result.targetLang,
+          engine: result.engine,
+        });
+        if (lastResult === result) lastRecorded = true;
+      } catch (err) {
+        /* history is best-effort, copying already succeeded */
+      }
     }
   }
 
@@ -760,6 +796,8 @@
       truncated: false,
     };
     renderSuccess(res);
+    lastSourceText = entry.sourceText;
+    lastRecorded = true;
     setLangBar(res);
     fit();
     setTimeout(() => focusInput(false, entry.sourceText), 20);
@@ -814,15 +852,18 @@
     autoGrow();
     updatePlaceholder();
     lastResult = null;
+    lastSourceText = '';
+    lastRecorded = true;
     pendingTarget = null;
     els.input.scrollTop = 0;
 
     const seq = ++reqSeq;
     if (p.autoTranslate && text.trim()) {
+      // Triggered by Alt+T (selection / clipboard): a committed translation.
       setResultLoading();
       setLangBar(null);
       fit(p.seq);
-      runTranslate(text, null, seq);
+      runTranslate(text, null, seq, true);
     } else {
       setResultIdle();
       setLangBar(null);

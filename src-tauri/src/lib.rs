@@ -135,6 +135,7 @@ pub fn run() {
             resize_popup,
             translate_text,
             copy_text,
+            save_history_entry,
             get_history,
             delete_history,
             clear_history
@@ -715,11 +716,45 @@ async fn translate_text(
     state: State<'_, AppState>,
     text: String,
     target: Option<String>,
+    record: Option<bool>,
 ) -> Result<translate::TranslationResult, String> {
     let configured = state.config.lock().unwrap().target_lang.clone();
     let result = translate::translate(&state.client, &text, &configured, target.as_deref()).await?;
-    record_history(&state, &text, &result);
+    // Live previews while typing pass record=false; only committed translations
+    // (Enter, Alt+T, swap, retry, copy) end up in the history.
+    if record.unwrap_or(true) {
+        record_history(&state, &text, &result);
+    }
     Ok(result)
+}
+
+fn push_history(
+    state: &AppState,
+    source_text: String,
+    translated_text: String,
+    detected_lang: String,
+    target_lang: String,
+    engine: String,
+) {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let seq = state.history_seq.fetch_add(1, Ordering::SeqCst);
+    let entry = HistoryEntry {
+        id: format!("{millis}-{seq}"),
+        source_text,
+        translated_text,
+        detected_lang,
+        target_lang,
+        engine,
+        created_at: millis,
+    };
+    let mut history = state.history.lock().unwrap();
+    history::add(&mut history, entry);
+    if let Err(e) = history::save(&state.history_path, &history) {
+        eprintln!("[history] save failed: {e}");
+    }
 }
 
 fn record_history(state: &AppState, raw_input: &str, result: &translate::TranslationResult) {
@@ -731,25 +766,33 @@ fn record_history(state: &AppState, raw_input: &str, result: &translate::Transla
     if source_text.is_empty() || result.text.is_empty() {
         return;
     }
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    let seq = state.history_seq.fetch_add(1, Ordering::SeqCst);
-    let entry = HistoryEntry {
-        id: format!("{millis}-{seq}"),
+    push_history(
+        state,
         source_text,
-        translated_text: result.text.clone(),
-        detected_lang: result.detected_lang.clone(),
-        target_lang: result.target_lang.clone(),
-        engine: result.engine.clone(),
-        created_at: millis,
-    };
-    let mut history = state.history.lock().unwrap();
-    history::add(&mut history, entry);
-    if let Err(e) = history::save(&state.history_path, &history) {
-        eprintln!("[history] save failed: {e}");
+        result.text.clone(),
+        result.detected_lang.clone(),
+        result.target_lang.clone(),
+        result.engine.clone(),
+    );
+}
+
+/// Save a translation that was already displayed (e.g. a live preview the user
+/// accepted by copying it) without translating the text a second time.
+#[tauri::command]
+fn save_history_entry(
+    state: State<'_, AppState>,
+    text: String,
+    translated: String,
+    detected: String,
+    target: String,
+    engine: String,
+) -> Result<(), String> {
+    let source_text: String = text.trim().chars().take(translate::MAX_INPUT_CHARS).collect();
+    if source_text.is_empty() || translated.is_empty() {
+        return Ok(());
     }
+    push_history(&state, source_text, translated, detected, target, engine);
+    Ok(())
 }
 
 #[tauri::command]
