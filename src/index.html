@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>QuickTranslate</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <!-- ======================= Main view ======================= -->
+      <main id="main-view" class="view">
+        <header id="dragbar" class="topbar">
+          <div class="brand">
+            <span class="logo" aria-hidden="true">译</span>
+            <span class="brand-name">QuickTranslate</span>
+          </div>
+
+          <div class="langbar">
+            <span id="src-lang" class="chip">自动</span>
+            <button id="swap-btn" class="icon-btn swap" type="button" title="互换语言" aria-label="互换语言">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M7 4 3 8l4 4" />
+                <path d="M3 8h14" />
+                <path d="m17 20 4-4-4-4" />
+                <path d="M21 16H7" />
+              </svg>
+            </button>
+            <span id="tgt-lang" class="chip chip-target">中 ↔ 英</span>
+          </div>
+
+          <div class="actions">
+            <button id="settings-btn" class="icon-btn" type="button" title="设置" aria-label="设置">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 21v-7" />
+                <path d="M4 10V3" />
+                <path d="M12 21v-9" />
+                <path d="M12 8V3" />
+                <path d="M20 21v-5" />
+                <path d="M20 12V3" />
+                <path d="M2 14h4" />
+                <path d="M10 8h4" />
+                <path d="M18 16h4" />
+              </svg>
+            </button>
+            <button id="close-btn" class="icon-btn" type="button" title="隐藏 (Esc)" aria-label="隐藏">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 6 6 18" />
+                <path d="m6 6 12 12" />
+              </svg>
+            </button>
+          </div>
+        </header>
+
+        <div id="warn-banner" class="warn-banner" hidden></div>
+
+        <textarea
+          id="input"
+          class="input"
+          rows="1"
+          spellcheck="false"
+          autocomplete="off"
+          autocapitalize="off"
+          placeholder="输入或粘贴要翻译的文字…"
+        ></textarea>
+
+        <div class="divider"></div>
+
+        <section class="result-area">
+          <div id="result" class="result" data-state="idle" aria-live="polite"></div>
+          <div class="meta">
+            <span id="status" class="status"></span>
+            <span class="meta-right">
+              <span id="engine-badge" class="badge" hidden></span>
+              <button id="copy-btn" class="copy-btn" type="button" hidden>复制</button>
+            </span>
+          </div>
+        </section>
+
+        <footer class="footer">
+          <span id="hotkey-hint" class="hint"></span>
+          <span id="toast" class="toast" role="status"></span>
+        </footer>
+      </main>
+
+      <!-- ======================= Settings view ======================= -->
+      <section id="settings-view" class="view settings" hidden>
+        <header class="settings-head">
+          <button id="back-btn" class="back-btn" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+            返回
+          </button>
+          <h1 class="settings-title">设置</h1>
+        </header>
+
+        <div id="settings-warn" class="warn-banner" hidden></div>
+
+        <div class="group">
+          <div class="group-title">快捷键</div>
+          <div class="row">
+            <div class="row-label">
+              <span class="row-name">翻译剪贴板 / 划词</span>
+              <span class="row-sub">优先读取选中文字，取不到则翻译剪贴板</span>
+            </div>
+            <button id="rec-translate" class="key-btn" type="button"></button>
+          </div>
+          <div class="row">
+            <div class="row-label">
+              <span class="row-name">打开翻译组件</span>
+              <span class="row-sub">弹出输入框并预填剪贴板内容</span>
+            </div>
+            <button id="rec-widget" class="key-btn" type="button"></button>
+          </div>
+          <div class="group-hint">点击快捷键后按下新的组合键（需包含 Ctrl 或 Alt），Esc 取消</div>
+        </div>
+
+        <div class="group">
+          <div class="group-title">翻译</div>
+          <div class="row">
+            <div class="row-label">
+              <span class="row-name">目标语言</span>
+              <span class="row-sub">“自动”会在中文与英文之间自动判断方向</span>
+            </div>
+            <div class="select-wrap">
+              <select id="target-select" class="select" aria-label="目标语言"></select>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="group-title">常规</div>
+          <label class="row check-row" for="autostart-check">
+            <div class="row-label">
+              <span class="row-name">开机自动启动</span>
+              <span class="row-sub">登录 Windows 后在托盘静默运行</span>
+            </div>
+            <input id="autostart-check" class="checkbox" type="checkbox" />
+          </label>
+        </div>
+
+        <div id="form-error" class="form-error" role="alert"></div>
+
+        <div class="settings-actions">
+          <button id="cancel-btn" class="btn btn-ghost" type="button">取消</button>
+          <button id="save-btn" class="btn btn-primary" type="button">保存设置</button>
+        </div>
+      </section>
+    </div>
+
+    <script src="main.js"></script>
+  </body>
+</html>
