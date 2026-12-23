@@ -8,7 +8,7 @@ use std::time::Duration;
 
 pub const SUPPORTED_TARGETS: [&str; 9] = ["auto", "zh-CN", "en", "ja", "ko", "fr", "de", "es", "ru"];
 
-const MAX_INPUT_CHARS: usize = 5000;
+pub const MAX_INPUT_CHARS: usize = 5000;
 const GOOGLE_CHUNK: usize = 1500;
 const MYMEMORY_CHUNK: usize = 480;
 

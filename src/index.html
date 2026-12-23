@@ -30,6 +30,13 @@
           </div>
 
           <div class="actions">
+            <button id="history-btn" class="icon-btn" type="button" title="翻译历史" aria-label="翻译历史">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M12 7v5l3 2" />
+              </svg>
+            </button>
             <button id="settings-btn" class="icon-btn" type="button" title="设置" aria-label="设置">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M4 21v-7" />
@@ -68,20 +75,30 @@
 
         <section class="result-area">
           <div id="result" class="result" data-state="idle" aria-live="polite"></div>
-          <div class="meta">
-            <span id="status" class="status"></span>
-            <span class="meta-right">
-              <span id="engine-badge" class="badge" hidden></span>
-              <button id="copy-btn" class="copy-btn" type="button" hidden>复制</button>
-            </span>
-          </div>
+          <div id="status" class="status-line" hidden></div>
         </section>
 
         <footer class="footer">
           <span id="hotkey-hint" class="hint"></span>
-          <span id="toast" class="toast" role="status"></span>
+          <span id="engine-badge" class="badge" hidden></span>
+          <button id="copy-btn" class="copy-btn" type="button" hidden>复制</button>
         </footer>
       </main>
+
+      <!-- ======================= History view ======================= -->
+      <section id="history-view" class="view history" hidden>
+        <header class="settings-head history-head">
+          <button id="history-back-btn" class="back-btn" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+            返回
+          </button>
+          <h1 class="settings-title">翻译历史</h1>
+          <button id="history-clear-btn" class="clear-btn" type="button">清空</button>
+        </header>
+        <div id="history-list" class="history-list"></div>
+      </section>
 
       <!-- ======================= Settings view ======================= -->
       <section id="settings-view" class="view settings" hidden>
@@ -150,6 +167,8 @@
           <button id="save-btn" class="btn btn-primary" type="button">保存设置</button>
         </div>
       </section>
+
+      <span id="toast" class="toast" role="status"></span>
     </div>
 
     <script src="main.js"></script>

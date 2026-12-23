@@ -14,6 +14,7 @@
     srcLang: $('src-lang'),
     tgtLang: $('tgt-lang'),
     swapBtn: $('swap-btn'),
+    historyBtn: $('history-btn'),
     settingsBtn: $('settings-btn'),
     closeBtn: $('close-btn'),
     warnBanner: $('warn-banner'),
@@ -24,6 +25,10 @@
     copyBtn: $('copy-btn'),
     hotkeyHint: $('hotkey-hint'),
     toast: $('toast'),
+    historyView: $('history-view'),
+    historyBackBtn: $('history-back-btn'),
+    historyList: $('history-list'),
+    historyClearBtn: $('history-clear-btn'),
     backBtn: $('back-btn'),
     settingsWarn: $('settings-warn'),
     recTranslate: $('rec-translate'),
@@ -162,6 +167,9 @@
   let config = null; // { hotkeys, targetLang, autostart, hotkeyErrors }
   let currentMode = 'widget'; // "translate" | "widget"
   let settingsOpen = false;
+  let historyOpen = false;
+  let historyItems = []; // cached list shown in the history view
+  let clearTimer = null; // resets the two-step "clear history" confirmation
   let reqSeq = 0; // bumped on every translate request; stale responses are ignored
   let debounceTimer = null;
   let lastResult = null; // { text, detectedLang, targetLang, engine, truncated }
@@ -290,6 +298,7 @@
     els.engineBadge.hidden = true;
     resetCopyButton();
     els.status.textContent = '';
+    els.status.hidden = true;
   }
 
   function setResultLoading() {
@@ -299,6 +308,7 @@
     els.engineBadge.hidden = true;
     resetCopyButton();
     els.status.textContent = '';
+    els.status.hidden = true;
   }
 
   function renderSuccess(res) {
@@ -312,6 +322,7 @@
     resetCopyButton();
     els.copyBtn.hidden = false;
     els.status.textContent = res.truncated ? '文本较长，已截断至前 5000 字' : '';
+    els.status.hidden = !res.truncated;
   }
 
   function renderError(message) {
@@ -332,6 +343,7 @@
     els.engineBadge.hidden = true;
     resetCopyButton();
     els.status.textContent = '';
+    els.status.hidden = true;
   }
 
   // -------------------------------------------------------------- translation
@@ -413,7 +425,6 @@
       await invoke('copy_text', { text: lastResult.text });
       els.copyBtn.textContent = '已复制';
       els.copyBtn.classList.add('copied');
-      showToast('译文已复制');
       setTimeout(() => {
         els.copyBtn.textContent = '复制';
         els.copyBtn.classList.remove('copied');
@@ -480,6 +491,7 @@
 
   function openSettings(seq = null) {
     settingsOpen = true;
+    historyOpen = false;
     recording = null;
     if (config) {
       draft = JSON.parse(
@@ -493,6 +505,7 @@
       draft = null;
     }
     els.mainView.hidden = true;
+    els.historyView.hidden = true;
     els.settingsView.hidden = false;
     els.formError.textContent = '';
     renderSettings();
@@ -501,11 +514,14 @@
     else fit();
   }
 
-  function closeSettingsUi() {
+  function closeSubViews() {
     settingsOpen = false;
-    els.settingsView.hidden = true;
-    els.mainView.hidden = false;
+    historyOpen = false;
     recording = null;
+    els.settingsView.hidden = true;
+    els.historyView.hidden = true;
+    els.mainView.hidden = false;
+    resetClearButton();
   }
 
   function cancelRecordingState() {
@@ -516,7 +532,7 @@
 
   async function closeSettings() {
     await cancelRecordingState();
-    closeSettingsUi();
+    closeSubViews();
     draft = null;
     fit();
     if (lastResult) setLangBar(lastResult);
@@ -594,7 +610,7 @@
       draft = null;
       updateHint();
       renderWarnings();
-      closeSettingsUi();
+      closeSubViews();
       if (!lastResult) setLangBar(null);
       fit();
       showToast('设置已保存');
@@ -604,6 +620,169 @@
       fit();
     } finally {
       els.saveBtn.disabled = false;
+    }
+  }
+
+  // ------------------------------------------------------------------ history
+
+  function formatTime(ms) {
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    const now = new Date();
+    const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    if (d.toDateString() === now.toDateString()) return `今天 ${hm}`;
+    if (d.getFullYear() === now.getFullYear()) return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
+  }
+
+  function resetClearButton() {
+    clearTimeout(clearTimer);
+    clearTimer = null;
+    if (!els.historyClearBtn) return;
+    els.historyClearBtn.classList.remove('danger');
+    els.historyClearBtn.textContent = '清空';
+  }
+
+  function renderHistory(items) {
+    const list = els.historyList;
+    const prevScroll = list.scrollTop;
+    list.textContent = '';
+    resetClearButton();
+    els.historyClearBtn.hidden = items.length === 0;
+
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'history-empty';
+      empty.innerHTML =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg><div>还没有翻译记录</div><div class="history-empty-sub">翻译成功后会自动保存在这里</div>';
+      list.appendChild(empty);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const item of items) {
+      const row = document.createElement('div');
+      row.className = 'history-item';
+      row.dataset.id = item.id;
+
+      const texts = document.createElement('div');
+      texts.className = 'history-texts';
+      const src = document.createElement('div');
+      src.className = 'history-source';
+      src.textContent = item.sourceText;
+      const tgt = document.createElement('div');
+      tgt.className = 'history-target';
+      tgt.textContent = item.translatedText;
+      const meta = document.createElement('div');
+      meta.className = 'history-meta';
+      meta.textContent = `${formatTime(item.createdAt)} · ${langName(item.detectedLang)} → ${langName(item.targetLang)} · ${item.engine}`;
+      texts.append(src, tgt, meta);
+
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'history-del';
+      del.title = '删除这条记录';
+      del.setAttribute('aria-label', '删除这条记录');
+      del.innerHTML =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>';
+      del.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        try {
+          historyItems = await invoke('delete_history', { id: item.id });
+          renderHistory(historyItems);
+          fit();
+        } catch (err) {
+          showToast('删除失败');
+        }
+      });
+
+      row.append(texts, del);
+      row.addEventListener('click', () => applyHistoryEntry(item));
+      frag.appendChild(row);
+    }
+    list.appendChild(frag);
+    list.scrollTop = prevScroll;
+  }
+
+  async function openHistory() {
+    historyOpen = true;
+    resetClearButton();
+    els.mainView.hidden = true;
+    els.settingsView.hidden = true;
+    els.historyView.hidden = false;
+    els.historyList.textContent = '';
+    els.historyClearBtn.hidden = true;
+    const loading = document.createElement('div');
+    loading.className = 'history-empty';
+    loading.textContent = '加载中…';
+    els.historyList.appendChild(loading);
+    fit();
+    try {
+      historyItems = await invoke('get_history');
+    } catch (err) {
+      historyItems = [];
+    }
+    if (!historyOpen) return;
+    renderHistory(historyItems);
+    fit();
+  }
+
+  function closeHistory() {
+    if (!historyOpen) return;
+    historyOpen = false;
+    resetClearButton();
+    els.historyView.hidden = true;
+    els.mainView.hidden = false;
+    fit();
+    setTimeout(() => focusInput(false, els.input.value), 20);
+  }
+
+  function applyHistoryEntry(entry) {
+    historyOpen = false;
+    resetClearButton();
+    els.historyView.hidden = true;
+    els.mainView.hidden = false;
+    clearTimeout(debounceTimer);
+    currentMode = 'translate';
+    updatePlaceholder();
+    els.input.value = entry.sourceText;
+    autoGrow();
+    els.input.scrollTop = 0;
+    reqSeq++;
+    pendingTarget = null;
+    lastResult = null;
+    const res = {
+      text: entry.translatedText,
+      detectedLang: entry.detectedLang,
+      targetLang: entry.targetLang,
+      engine: entry.engine,
+      truncated: false,
+    };
+    renderSuccess(res);
+    setLangBar(res);
+    fit();
+    setTimeout(() => focusInput(false, entry.sourceText), 20);
+  }
+
+  async function onClearHistory() {
+    if (historyItems.length === 0) return;
+    if (!els.historyClearBtn.classList.contains('danger')) {
+      els.historyClearBtn.classList.add('danger');
+      els.historyClearBtn.textContent = '确认清空？';
+      clearTimeout(clearTimer);
+      clearTimer = setTimeout(resetClearButton, 3000);
+      return;
+    }
+    resetClearButton();
+    try {
+      await invoke('clear_history');
+      historyItems = [];
+      renderHistory(historyItems);
+      fit();
+      showToast('历史已清空');
+    } catch (err) {
+      showToast('清空失败');
     }
   }
 
@@ -626,7 +805,7 @@
       return;
     }
 
-    closeSettingsUi();
+    closeSubViews();
     draft = null;
 
     currentMode = p.mode === 'translate' ? 'translate' : 'widget';
@@ -666,11 +845,12 @@
       if (e.key === 'Escape') {
         e.preventDefault();
         if (settingsOpen) closeSettings();
+        else if (historyOpen) closeHistory();
         else invoke('hide_popup').catch(() => {});
         return;
       }
 
-      if (settingsOpen) return;
+      if (settingsOpen || historyOpen) return;
 
       if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
         if (e.target === els.input || e.target === document.body) {
@@ -683,11 +863,12 @@
   );
 
   window.addEventListener('blur', () => {
-    // The backend hides the popup on blur; just drop local recording state.
+    // The backend hides the popup on blur; just drop local transient state.
     if (recording) {
       recording = null;
       if (settingsOpen) renderSettings();
     }
+    if (historyOpen) resetClearButton();
   });
 
   els.input.addEventListener('input', onInput);
@@ -695,6 +876,9 @@
   els.copyBtn.addEventListener('click', onCopy);
   els.closeBtn.addEventListener('click', () => invoke('hide_popup').catch(() => {}));
   els.settingsBtn.addEventListener('click', () => openSettings());
+  els.historyBtn.addEventListener('click', openHistory);
+  els.historyBackBtn.addEventListener('click', closeHistory);
+  els.historyClearBtn.addEventListener('click', onClearHistory);
 
   els.dragbar.addEventListener('mousedown', (e) => {
     if (e.button !== 0) return;

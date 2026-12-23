@@ -1,8 +1,10 @@
 mod config;
+mod history;
 mod translate;
 mod win;
 
 use config::{Config, Hotkey, Hotkeys};
+use history::HistoryEntry;
 use serde::Serialize;
 use std::{
     path::PathBuf,
@@ -12,7 +14,7 @@ use std::{
         Condvar, Mutex,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
@@ -45,6 +47,9 @@ enum Action {
 struct AppState {
     config: Mutex<Config>,
     config_path: PathBuf,
+    history: Mutex<Vec<HistoryEntry>>,
+    history_path: PathBuf,
+    history_seq: AtomicU64,
     client: reqwest::Client,
     /// Set once the popup's frontend has booted and registered its event listener.
     ready: AtomicBool,
@@ -129,11 +134,17 @@ pub fn run() {
             start_drag,
             resize_popup,
             translate_text,
-            copy_text
+            copy_text,
+            get_history,
+            delete_history,
+            clear_history
         ])
         .setup(|app| {
-            let config_path = app.path().app_config_dir()?.join("config.json");
+            let config_dir = app.path().app_config_dir()?;
+            let config_path = config_dir.join("config.json");
+            let history_path = config_dir.join("history.json");
             let config = Config::load(&config_path);
+            let history = history::load(&history_path);
 
             let client = reqwest::Client::builder()
                 .user_agent(UA)
@@ -143,6 +154,9 @@ pub fn run() {
             app.manage(AppState {
                 config: Mutex::new(config.clone()),
                 config_path,
+                history: Mutex::new(history),
+                history_path,
+                history_seq: AtomicU64::new(0),
                 client,
                 ready: AtomicBool::new(false),
                 recording: AtomicBool::new(false),
@@ -437,9 +451,9 @@ fn trigger(app: &AppHandle, action: Action) {
                     }
                 }
                 Action::Widget => {
-                    let text = read_clipboard(app).unwrap_or_default();
-                    let auto = !text.trim().is_empty();
-                    show_popup(app, ShowPayload::new("widget", &text, auto, "clipboard"));
+                    // The widget is an empty input box with the caret ready: type or
+                    // paste right away. Clipboard translation is Alt+T's job.
+                    show_popup(app, ShowPayload::new("widget", "", false, "manual"));
                 }
                 _ => {}
             }
@@ -703,7 +717,63 @@ async fn translate_text(
     target: Option<String>,
 ) -> Result<translate::TranslationResult, String> {
     let configured = state.config.lock().unwrap().target_lang.clone();
-    translate::translate(&state.client, &text, &configured, target.as_deref()).await
+    let result = translate::translate(&state.client, &text, &configured, target.as_deref()).await?;
+    record_history(&state, &text, &result);
+    Ok(result)
+}
+
+fn record_history(state: &AppState, raw_input: &str, result: &translate::TranslationResult) {
+    let source_text: String = raw_input
+        .trim()
+        .chars()
+        .take(translate::MAX_INPUT_CHARS)
+        .collect();
+    if source_text.is_empty() || result.text.is_empty() {
+        return;
+    }
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let seq = state.history_seq.fetch_add(1, Ordering::SeqCst);
+    let entry = HistoryEntry {
+        id: format!("{millis}-{seq}"),
+        source_text,
+        translated_text: result.text.clone(),
+        detected_lang: result.detected_lang.clone(),
+        target_lang: result.target_lang.clone(),
+        engine: result.engine.clone(),
+        created_at: millis,
+    };
+    let mut history = state.history.lock().unwrap();
+    history::add(&mut history, entry);
+    if let Err(e) = history::save(&state.history_path, &history) {
+        eprintln!("[history] save failed: {e}");
+    }
+}
+
+#[tauri::command]
+fn get_history(state: State<'_, AppState>) -> Vec<HistoryEntry> {
+    state.history.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn delete_history(state: State<'_, AppState>, id: String) -> Vec<HistoryEntry> {
+    let mut history = state.history.lock().unwrap();
+    history.retain(|e| e.id != id);
+    if let Err(e) = history::save(&state.history_path, &history) {
+        eprintln!("[history] save failed: {e}");
+    }
+    history.clone()
+}
+
+#[tauri::command]
+fn clear_history(state: State<'_, AppState>) {
+    let mut history = state.history.lock().unwrap();
+    history.clear();
+    if let Err(e) = history::save(&state.history_path, &history) {
+        eprintln!("[history] save failed: {e}");
+    }
 }
 
 #[tauri::command]
