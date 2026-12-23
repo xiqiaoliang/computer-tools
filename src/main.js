@@ -176,6 +176,8 @@
   let lastSourceText = ''; // input text that produced lastResult
   let lastRecorded = true; // whether lastResult is already in the history
   let pendingTarget = null; // target used by the latest request (for retry / swap)
+  let pendingText = ''; // input text of the latest request (valid while loading)
+  let pendingCopySeq = 0; // Enter pressed while translating: copy when this seq lands
   let recording = null; // { which: "translate" | "widget", label: string }
   let draft = null; // settings draft
   let toastTimer = null;
@@ -236,7 +238,7 @@
 
   function updatePlaceholder() {
     els.input.placeholder =
-      currentMode === 'translate' ? '输入要翻译的文字…' : '输入或粘贴文字，Enter 翻译…';
+      currentMode === 'translate' ? '输入要翻译的文字…' : '输入或粘贴文字，自动翻译…';
   }
 
   function renderWarnings() {
@@ -295,7 +297,8 @@
     els.result.dataset.state = 'idle';
     els.result.textContent = '';
     const span = document.createElement('span');
-    span.textContent = currentMode === 'translate' ? '翻译结果会显示在这里' : '输入文字后按 Enter 翻译';
+    span.textContent =
+      currentMode === 'translate' ? '翻译结果会显示在这里' : '输入文字后自动翻译，Enter 复制译文';
     els.result.appendChild(span);
     els.engineBadge.hidden = true;
     resetCopyButton();
@@ -351,9 +354,11 @@
   // -------------------------------------------------------------- translation
 
   // `record` tells the backend whether this translation should be written to the
-  // history file. Typing previews pass false; explicit actions (Enter, Alt+T,
-  // swap, retry) pass true. A preview becomes recorded when the user copies it.
+  // history file. Typing previews pass false; explicit actions (Alt+T, swap,
+  // retry) pass true. A preview becomes recorded when the user copies it
+  // (copy button or Enter).
   async function runTranslate(text, target, seq, record) {
+    pendingText = text;
     try {
       const res = await invoke('translate_text', { text, target, record });
       if (seq !== reqSeq) return;
@@ -362,8 +367,14 @@
       lastRecorded = !!record;
       setLangBar(res);
       fit();
+      if (pendingCopySeq === seq) {
+        // Enter was pressed while this translation was in flight.
+        pendingCopySeq = 0;
+        copyResult(res, text, !lastRecorded);
+      }
     } catch (err) {
       if (seq !== reqSeq) return;
+      if (pendingCopySeq === seq) pendingCopySeq = 0;
       lastResult = null;
       lastSourceText = '';
       lastRecorded = true;
@@ -374,16 +385,18 @@
 
   function triggerTranslate({ target = null, record = true } = {}) {
     clearTimeout(debounceTimer);
+    pendingCopySeq = 0;
     const text = els.input.value;
     if (!text.trim()) {
       reqSeq++;
+      pendingText = '';
       lastResult = null;
       lastSourceText = '';
       lastRecorded = true;
       setResultIdle();
       setLangBar(null);
       fit();
-      return;
+      return 0;
     }
     pendingTarget = target;
     const seq = ++reqSeq;
@@ -391,6 +404,7 @@
     setLangBar(null, target);
     fit();
     runTranslate(text, target, seq, record);
+    return seq;
   }
 
   // ------------------------------------------------------------ main handlers
@@ -398,9 +412,11 @@
   function onInput() {
     autoGrow();
     clearTimeout(debounceTimer);
+    pendingCopySeq = 0;
     pendingTarget = null;
     if (!els.input.value.trim()) {
       reqSeq++;
+      pendingText = '';
       lastResult = null;
       lastSourceText = '';
       lastRecorded = true;
@@ -433,12 +449,11 @@
     setTimeout(() => els.swapBtn.classList.remove('spinning'), 260);
   }
 
-  async function onCopy() {
-    if (!lastResult || !lastResult.text) return;
-    const result = lastResult;
-    const sourceText = lastSourceText;
-    const needsRecord = !lastRecorded;
-
+  // Copy a specific result to the clipboard. If `needsRecord` is true (the result
+  // was only a live preview), it is also saved to history: copying means the
+  // user accepted it. Shared by the 复制 button and the Enter key.
+  async function copyResult(result, sourceText, needsRecord) {
+    if (!result || !result.text) return;
     try {
       await invoke('copy_text', { text: result.text });
     } catch (err) {
@@ -452,8 +467,6 @@
       els.copyBtn.classList.remove('copied');
     }, 1400);
 
-    // Copying a live preview means the user accepted it: save that exact result
-    // to the history now, without translating again.
     if (needsRecord) {
       try {
         await invoke('save_history_entry', {
@@ -468,6 +481,32 @@
         /* history is best-effort, copying already succeeded */
       }
     }
+  }
+
+  function onCopy() {
+    if (!lastResult || !lastResult.text) return;
+    copyResult(lastResult, lastSourceText, !lastRecorded);
+  }
+
+  // Enter = copy the translation of what is currently in the input box:
+  // - result already on screen for this exact text  -> copy it now
+  // - translation for this exact text in flight      -> copy once it arrives
+  // - otherwise (debounce pending / previous error)  -> translate now, then copy
+  function copyCurrentTranslation() {
+    const text = els.input.value;
+    if (!text.trim()) return;
+    const state = els.result.dataset.state;
+
+    if (state === 'success' && lastResult && lastSourceText === text) {
+      copyResult(lastResult, lastSourceText, !lastRecorded);
+      return;
+    }
+    if (state === 'loading' && pendingText === text) {
+      pendingCopySeq = reqSeq;
+      return;
+    }
+    const seq = triggerTranslate({ record: true });
+    if (seq) pendingCopySeq = seq;
   }
 
   function focusInput(selectAll, snapshot = '') {
@@ -787,6 +826,8 @@
     els.input.scrollTop = 0;
     reqSeq++;
     pendingTarget = null;
+    pendingCopySeq = 0;
+    pendingText = '';
     lastResult = null;
     const res = {
       text: entry.translatedText,
@@ -855,6 +896,8 @@
     lastSourceText = '';
     lastRecorded = true;
     pendingTarget = null;
+    pendingCopySeq = 0;
+    pendingText = '';
     els.input.scrollTop = 0;
 
     const seq = ++reqSeq;
@@ -896,7 +939,7 @@
       if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
         if (e.target === els.input || e.target === document.body) {
           e.preventDefault();
-          triggerTranslate();
+          copyCurrentTranslation();
         }
       }
     },
